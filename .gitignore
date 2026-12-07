@@ -1,14 +1,18 @@
-# Visual Studio & .NET build outputs
+# Visual Studio / .NET build artifacts
 [Bb]in/
 [Oo]bj/
+[Ll]og/
+[Ll]ogs/
 .vs/
 *.user
+*.userosscache
+*.sln.docstates
 *.suo
 *.cache
-*.dll
+*.dll.config
 *.pdb
-*.xml
 
-## OS / Misc
-.DS_Store
+# Windows & editor noise
 Thumbs.db
+Desktop.ini
+.DS_Store
