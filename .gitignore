@@ -1,0 +1,14 @@
+# Visual Studio & .NET build outputs
+[Bb]in/
+[Oo]bj/
+.vs/
+*.user
+*.suo
+*.cache
+*.dll
+*.pdb
+*.xml
+
+## OS / Misc
+.DS_Store
+Thumbs.db
