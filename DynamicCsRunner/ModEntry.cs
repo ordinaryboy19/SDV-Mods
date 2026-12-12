@@ -177,13 +177,36 @@ internal sealed class ModEntry : Mod
 
         string[] imports =
         {
+            // .NET Core
             "System",
             "System.Collections.Generic",
             "System.IO",
             "System.Linq",
+            "System.Text",
+
+            // MonoGame / XNA
             "Microsoft.Xna.Framework",
+            "Microsoft.Xna.Framework.Graphics",
+            "Microsoft.Xna.Framework.Input",
+
+            // SMAPI
             "StardewModdingAPI",
+            "StardewModdingAPI.Events",
+            "StardewModdingAPI.Utilities",
+
+            // Stardew Valley Core & Sub-namespaces
             "StardewValley",
+            "StardewValley.Buffs",
+            "StardewValley.Buildings",
+            "StardewValley.Characters",
+            "StardewValley.Locations",
+            "StardewValley.Menus",
+            "StardewValley.Monsters",
+            "StardewValley.Objects",
+            "StardewValley.TerrainFeatures",
+            "StardewValley.Tools",
+
+            // Mod
             "DynamicCsRunner"
         };
 
