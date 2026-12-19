@@ -1,34 +1,52 @@
 # DynamicCsRunner
 
-A **Stardew Valley** SMAPI mod that lets you run inline C# expressions or execute `.cs` script files directly from the SMAPI console using Roslyn scripting.
+Run inline C# code or execute reusable `.cs` scripts live in **Stardew Valley** via the **SMAPI console**—ideal for players experimenting with quick commands or mod authors prototyping ideas, inspecting game state, and running batch/debug scripts without recompiling a full mod.
 
-## Features
+> **Source Location:** `DynamicCsRunner` in [`ordinaryboy19/SDV-Mods`](https://github.com/ordinaryboy19/SDV-Mods/tree/main/DynamicCsRunner)
 
-- **Inline C# execution:** Run quick snippets directly from the SMAPI console (`cs <code>`), with backtick-to-quote conversion (`` ` `` → `"`) for convenient console input.
-- **Script files with arguments:** Run `.cs` scripts from the mod's `scripts/` folder, the mod root, or an absolute path (`cs --script <file.cs> [args...]`).
-- **Automatic script caching:** Compiles and caches script delegates keyed by file `LastWriteUtc` timestamp, with a `--clear-cache` command to reset on demand.
-- **Game & SMAPI context (`ScriptGlobals`):** Scripts get direct access to `Mod`, `Monitor`, `Helper`, `Args`, `Player` (`Game1.player`), and `Location` (`Game1.currentLocation`).
-- **Multiplayer flash hook:** Listens for `LightningFlash` mod messages to trigger `Game1.flashAlpha` in the matching location.
+---
 
-## Installation
+## Contents
 
-1. Install **Stardew Valley** and **SMAPI**.
-2. Build or download **DynamicCsRunner** and place the mod folder (containing `DynamicCsRunner.dll` and `manifest.json`) into your `Stardew Valley/Mods/` directory.
-3. Launch the game through SMAPI. A `scripts/` folder is created automatically inside the mod directory on startup.
+- [For Players](#for-players)
+  - [Installation](#installation)
+  - [Console Commands](#console-commands)
+  - [Examples](#examples)
+  - [Safety & Multiplayer Notes](#safety--multiplayer-notes)
+- [For Mod Authors](#for-mod-authors)
+  - [How Script Execution & Caching Work](#how-script-execution--caching-work)
+  - [Available Globals (`ScriptGlobals`)](#available-globals-scriptglobals)
+  - [Pre-Loaded Assemblies & Namespaces](#pre-loaded-assemblies--namespaces)
+  - [Passing Arguments (`Args`) & Writing Scripts](#passing-arguments-args--writing-scripts)
+  - [Multiplayer Mod Messages (`LightningFlash`)](#multiplayer-mod-messages-lightningflash)
+  - [Building From Source](#building-from-source)
 
-## Console Commands
+---
+
+## For Players
+
+### Installation
+
+1. Install the latest version of **[SMAPI](https://smapi.io/)** for Stardew Valley.
+2. Download **DynamicCsRunner** (from a release archive or built from source) and place the `DynamicCsRunner` folder inside your `Stardew Valley/Mods` directory.
+3. Launch Stardew Valley with SMAPI. On first load, a `scripts/` folder is automatically created inside the mod folder.
+
+### Console Commands
+
+Run all commands from the **SMAPI console**:
 
 | Command | Description |
 | :--- | :--- |
-| `cs <c# code>` | Evaluate inline C# code. Use backticks (`` ` ``) instead of double quotes if SMAPI strips or alters quotes. |
-| `cs --script <file.cs> [args...]` | Execute a `.cs` script file and pass optional arguments via `Args`. |
-| `cs --clear-cache` | Clear all cached compiled script delegates. |
-| `cs --help` | Display usage info, examples, and `.cs` files found in `scripts/`. |
+| `cs <c# code>` | Evaluate inline C# code. Use backticks (`` ` ``) instead of double quotes (`"`) if SMAPI strips quotes. |
+| `cs --script <file.cs> [args...]` | Run a `.cs` script file (searched in `scripts/`, the mod root, or a rooted path) and pass optional arguments. |
+| `cs --clear-cache` | Clear cached compiled `.cs` script delegates. |
+| `cs --help` | Show command help and list `.cs` files found in the `scripts/` folder. |
 
-## Examples
-
-### Inline C#
+### Examples
 
 ```text
 cs Player.Name
 cs Game1.chatBox.addMessage(`Hello!`, Color.Cyan)
+cs --script SupplyDrop.cs --help
+cs --script BatchRunnerV2.cs my_commands.txt
+cs --clear-cache
