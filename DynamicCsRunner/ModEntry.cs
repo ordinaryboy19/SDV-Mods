@@ -164,7 +164,9 @@ internal sealed class ModEntry : Mod
         if (this._scriptOptions is not null)
             return this._scriptOptions;
 
-        Assembly[] assemblies =
+        Assembly? harmonyAssembly = this.ResolveHarmonyAssembly();
+
+        var referenceList = new List<Assembly>
         {
             typeof(object).Assembly,
             typeof(Enumerable).Assembly,
@@ -174,6 +176,19 @@ internal sealed class ModEntry : Mod
             typeof(IManifest).Assembly,
             this.GetType().Assembly
         };
+
+        if (harmonyAssembly is not null)
+        {
+            referenceList.Add(harmonyAssembly);
+            this.Monitor.Log("Added 0Harmony assembly reference to Roslyn ScriptOptions.", LogLevel.Trace);
+        }
+        else
+        {
+            this.Monitor.Log(
+                "0Harmony assembly was not found; scripts using HarmonyLib will fail to compile until 0Harmony is present.",
+                LogLevel.Warn
+            );
+        }
 
         string[] imports =
         {
@@ -206,15 +221,49 @@ internal sealed class ModEntry : Mod
             "StardewValley.TerrainFeatures",
             "StardewValley.Tools",
 
-            // Mod
+            // Harmony & Mod
+            "HarmonyLib",
             "DynamicCsRunner"
         };
 
         this._scriptOptions = ScriptOptions.Default
-            .AddReferences(assemblies)
+            .AddReferences(referenceList)
             .AddImports(imports);
 
         return this._scriptOptions;
+    }
+
+    private Assembly? ResolveHarmonyAssembly()
+    {
+        Assembly? loaded = AppDomain.CurrentDomain
+            .GetAssemblies()
+            .FirstOrDefault(a => string.Equals(a.GetName().Name, "0Harmony", StringComparison.OrdinalIgnoreCase));
+
+        if (loaded is not null)
+            return loaded;
+
+        string[] candidatePaths =
+        {
+            Path.Combine(AppContext.BaseDirectory, "0Harmony.dll"),
+            Path.Combine(Path.GetDirectoryName(typeof(IModHelper).Assembly.Location) ?? string.Empty, "0Harmony.dll")
+        };
+
+        foreach (string path in candidatePaths)
+        {
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                try
+                {
+                    return Assembly.LoadFrom(path);
+                }
+                catch (Exception ex)
+                {
+                    this.Monitor.Log($"Failed to load 0Harmony from '{path}': {ex.Message}", LogLevel.Warn);
+                }
+            }
+        }
+
+        return null;
     }
 
     private void ExecuteScriptFile(string fullPath, string[] args)
