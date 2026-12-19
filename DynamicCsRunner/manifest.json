@@ -1,7 +1,7 @@
 {
   "Name": "Dynamic C# Runner",
   "Author": "OrdinaryBoy",
-  "Version": "1.0.1",
+  "Version": "1.1.0",
   "Description": "Run inline C# snippets or .cs files from the SMAPI console.",
   "UniqueID": "OrdinaryBoy.DynamicCsRunner",
   "EntryDll": "DynamicCsRunner.dll",
