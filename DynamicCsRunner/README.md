@@ -17,6 +17,7 @@ Run inline C# code or execute reusable `.cs` scripts live in **Stardew Valley** 
 - [For Mod Authors](#for-mod-authors)
   - [How Script Execution & Caching Work](#how-script-execution--caching-work)
   - [Available Globals (`ScriptGlobals`)](#available-globals-scriptglobals)
+  - [Running Scripts Without Reflection](#running-scripts-without-reflection)
   - [Pre-Loaded Assemblies & Namespaces (Including Harmony)](#pre-loaded-assemblies--namespaces-including-harmony)
   - [Harmony Scripting Notes](#harmony-scripting-notes)
   - [Passing Arguments (`Args`) & Writing Scripts](#passing-arguments-args--writing-scripts)
@@ -43,6 +44,7 @@ Run all commands from the **SMAPI console**:
 | `cs <c# code>` | Evaluate inline C# code. Use backticks (`` ` ``) instead of double quotes (`"`) if SMAPI strips quotes. |
 | `cs --script <file.cs> [args...]` | Run a `.cs` script file (searched in `scripts/`, the mod root, or a rooted path) and pass optional arguments. |
 | `cs --clear-cache` | Clear cached compiled `.cs` script delegates. |
+| `cs --clear-state` | Clear persistent shared state (`State`) stored across script and inline calls. |
 | `cs --help` | Show command help and list `.cs` files found in the `scripts/` folder. |
 
 ### Examples
@@ -50,15 +52,19 @@ Run all commands from the **SMAPI console**:
 ```
 cs Player.Name
 cs Game1.chatBox.addMessage(`Hello!`, Color.Cyan)
+cs State[`lastPos`] = Player.Tile
+cs GetState<Vector2>(`lastPos`)
 cs --script SupplyDrop.cs --help
 cs --script BatchRunnerV2.cs my_commands.txt
 cs --clear-cache
+cs --clear-state
 ```
 
 ### For Players Notes
 
 - Place reusable `.cs` scripts inside `DynamicCsRunner/scripts/` so you can run them anytime with `cs --script <filename.cs>` and list them with `cs --help`.
 - If a `.cs` file is edited on disk, `DynamicCsRunner` detects the updated file timestamp automatically on next run—or you can run `cs --clear-cache` to clear cached scripts manually.
+- Values stored in `State` persist across `cs` and `cs --script` calls for the session until cleared with `cs --clear-state` or `ClearState()`.
 - Inline commands that return a non-null value log `Result: <value>`, while statements or scripts returning nothing/`null` log `Executed successfully`.
 
 ### Safety & Multiplayer Notes
@@ -74,17 +80,40 @@ cs --clear-cache
 - Scripts run via Roslyn (`Microsoft.CodeAnalysis.CSharp.Scripting`) with `ScriptGlobals` passed as globals.
 - `.cs` script files passed to `cs --script` are compiled into delegates and cached by file path and UTC last-write timestamp (`DateTime LastWriteUtc`).
 - Editing a `.cs` file automatically invalidates its cache entry on next run, or you can run `cs --clear-cache` to flush all cached scripts manually.
+- Active script execution tracks the current call stack (`_activeScriptStack`) and enforces a maximum call depth (`MaxScriptCallDepth = 16`), throwing an `InvalidOperationException` on circular or overly deep script chains instead of overflowing the stack.
 
 ### Available Globals (`ScriptGlobals`)
 
 Inside scripts and inline expressions, you have direct access to:
 
+- `Runner` (`IScriptRunner`—exposes `RunScriptFile`, `TryRunScriptFile`, and `RunCSharp`)
 - `Mod` (`Mod` instance)
 - `Monitor` (`IMonitor`)
 - `Helper` (`IModHelper`)
 - `Args` (`string[]`)
+- `State` (`Dictionary<string, object?>` shared across calls)
 - `Player` (`Game1.player`)
 - `Location` (`Game1.currentLocation`)
+- State helpers: `SetState(key, value)`, `GetState<T>(key, fallback = default)`, `TryGetState<T>(key, out value)`, `RemoveState(key)`, and `ClearState()`
+- Script helpers: `RunScript(scriptPathOrName, params string[] args)` and `TryRunScript(scriptPathOrName, out result, params string[] args)`
+
+### Running Scripts Without Reflection
+
+Scripts can invoke other `.cs` scripts or inline C# directly without reflection via `ScriptGlobals` or `Runner` (`IScriptRunner`):
+
+```
+// Run another script and get its return value (throws if not found or on error)
+var dropResult = RunScript("SupplyDrop.cs", "--count", "3");
+
+// Or use TryRunScript / Runner.TryRunScriptFile for safe execution
+if (TryRunScript("BatchRunnerV2.cs", out var batchResult, "my_commands.txt"))
+{
+    Monitor.Log($"Batch result: {batchResult}", LogLevel.Info);
+}
+
+// Run inline C# via Runner
+Runner.RunCSharp("Game1.chatBox.addMessage(`Chained!`, Color.Yellow)");
+```
 
 ### Pre-Loaded Assemblies & Namespaces (Including Harmony)
 
@@ -99,7 +128,7 @@ Inside scripts and inline expressions, you have direct access to:
 
 ### Passing Arguments (`Args`) & Writing Scripts
 
-- Any extra tokens after `<file.cs>` in `cs --script <file.cs> [args...]` are passed in `Args` (`string[]`).
+- Any extra tokens after `<file.cs>` in `cs --script <file.cs> [args...]` (or passed to `RunScript` / `TryRunScript`) are available in `Args` (`string[]`).
 - Return a non-null value or expression from a script/command to log `Result: <value>`, or return nothing / `null` to log `Executed successfully.`.
 
 ### Multiplayer Mod Messages (`LightningFlash`)

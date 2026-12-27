@@ -12,12 +12,16 @@ using StardewValley;
 
 namespace DynamicCsRunner;
 
-internal sealed class ModEntry : Mod
+internal sealed class ModEntry : Mod, IScriptRunner
 {
+    private const int MaxScriptCallDepth = 16;
+
     private sealed record CachedScriptDelegate(DateTime LastWriteUtc, ScriptRunner<object> Runner);
 
     private ScriptOptions? _scriptOptions;
     private readonly Dictionary<string, CachedScriptDelegate> _scriptCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, object?> _sharedState = new(StringComparer.Ordinal);
+    private readonly List<string> _activeScriptStack = new();
 
     public override void Entry(IModHelper helper)
     {
@@ -31,10 +35,38 @@ internal sealed class ModEntry : Mod
             "  cs <c# code>                    (use backticks ` instead of double quotes if SMAPI strips quotes)\n" +
             "  cs --script <file.cs> [args...] (looks in mod's 'scripts' folder, mod root, or absolute path)\n" +
             "  cs --clear-cache                (clear cached compiled scripts)\n" +
+            "  cs --clear-state                (clear persistent script state)\n" +
             "  cs --help                       (show command help and list available scripts)",
             this.OnCsCommand
         );
         helper.Events.Multiplayer.ModMessageReceived += this.OnModMessageReceived;
+    }
+
+    public object? RunScriptFile(string scriptPathOrName, params string[] args)
+    {
+        string? resolvedPath = this.ResolveScriptPath(scriptPathOrName);
+        if (resolvedPath is null)
+            throw new FileNotFoundException($"Script file not found: {scriptPathOrName}", scriptPathOrName);
+
+        return this.ExecuteScriptFileInternal(resolvedPath, args ?? Array.Empty<string>());
+    }
+
+    public bool TryRunScriptFile(string scriptPathOrName, out object? result, params string[] args)
+    {
+        string? resolvedPath = this.ResolveScriptPath(scriptPathOrName);
+        if (resolvedPath is null)
+        {
+            this.Monitor.Log($"Script file not found: {scriptPathOrName}", LogLevel.Error);
+            result = null;
+            return false;
+        }
+
+        return this.TryExecuteScriptFileInternal(resolvedPath, args ?? Array.Empty<string>(), out result);
+    }
+
+    public object? RunCSharp(string code, params string[] args)
+    {
+        return this.ExecuteCSharpInternal(code, args ?? Array.Empty<string>());
     }
 
     private void OnCsCommand(string command, string[] args)
@@ -48,6 +80,12 @@ internal sealed class ModEntry : Mod
         if (IsClearCacheToken(args[0]))
         {
             this.ClearScriptCache();
+            return;
+        }
+
+        if (IsClearStateToken(args[0]))
+        {
+            this.ClearSharedState();
             return;
         }
 
@@ -73,12 +111,14 @@ internal sealed class ModEntry : Mod
             }
 
             string[] scriptArgs = args.Skip(2).ToArray();
-            this.ExecuteScriptFile(scriptPath, scriptArgs);
+            if (this.TryExecuteScriptFileInternal(scriptPath, scriptArgs, out object? result))
+                this.LogExecutionResult(result);
             return;
         }
 
         string inlineCode = string.Join(" ", args).Replace('`', '"');
-        this.ExecuteCSharp(inlineCode, Array.Empty<string>());
+        if (this.TryExecuteCSharpInternal(inlineCode, Array.Empty<string>(), out object? inlineResult))
+            this.LogExecutionResult(inlineResult);
     }
 
     private static bool IsHelpToken(string token)
@@ -98,11 +138,26 @@ internal sealed class ModEntry : Mod
             || trimmed.Equals("--reset-cache", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static bool IsClearStateToken(string token)
+    {
+        string trimmed = token.Trim();
+        return trimmed.Equals("--clear-state", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("clear-state", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("--reset-state", StringComparison.OrdinalIgnoreCase);
+    }
+
     private void ClearScriptCache()
     {
         int count = this._scriptCache.Count;
         this._scriptCache.Clear();
         this.Monitor.Log($"Cleared {count} cached script(s).", LogLevel.Info);
+    }
+
+    private void ClearSharedState()
+    {
+        int count = this._sharedState.Count;
+        this._sharedState.Clear();
+        this.Monitor.Log($"Cleared {count} shared state entry/entries.", LogLevel.Info);
     }
 
     private void PrintHelp()
@@ -127,14 +182,16 @@ internal sealed class ModEntry : Mod
             "  cs <c# code>                    Execute inline C# (use ` instead of \" if SMAPI strips quotes)",
             "  cs --script <file.cs> [args...] Execute a .cs script with optional arguments",
             "  cs --clear-cache                Clear cached compiled scripts",
+            "  cs --clear-state                Clear persistent script state",
             "  cs --help                       Show this help message and list available scripts",
             "",
             "Examples:",
-            "  cs Player.Name",
-            "  cs Game1.chatBox.addMessage(`Hello!`, Color.Cyan)",
+            "  cs State[`counter`] = 42",
+            "  cs GetState<int>(`counter`) + 8",
             "  cs --script SupplyDrop.cs --help",
             "  cs --script BatchRunnerV2.cs my_commands.txt",
             "  cs --clear-cache",
+            "  cs --clear-state",
             "",
             $"Available Scripts ({scriptsDir}):",
             scriptsSection
@@ -266,15 +323,35 @@ internal sealed class ModEntry : Mod
         return null;
     }
 
-    private void ExecuteScriptFile(string fullPath, string[] args)
+    private ScriptGlobals CreateGlobals(string[] args)
     {
+        return new ScriptGlobals(this, this, args, this._sharedState);
+    }
+
+    private object? ExecuteScriptFileInternal(string fullPath, string[] args)
+    {
+        string normalizedPath = Path.GetFullPath(fullPath);
+
+        if (this._activeScriptStack.Contains(normalizedPath, StringComparer.OrdinalIgnoreCase))
+        {
+            string chain = string.Join(" -> ", this._activeScriptStack.Append(normalizedPath).Select(Path.GetFileName));
+            throw new InvalidOperationException($"Circular script execution detected: {chain}");
+        }
+
+        if (this._activeScriptStack.Count >= MaxScriptCallDepth)
+        {
+            string chain = string.Join(" -> ", this._activeScriptStack.Append(normalizedPath).Select(Path.GetFileName));
+            throw new InvalidOperationException($"Maximum script call depth ({MaxScriptCallDepth}) exceeded: {chain}");
+        }
+
+        this._activeScriptStack.Add(normalizedPath);
         try
         {
-            DateTime lastWriteUtc = File.GetLastWriteTimeUtc(fullPath);
+            DateTime lastWriteUtc = File.GetLastWriteTimeUtc(normalizedPath);
 
-            if (!this._scriptCache.TryGetValue(fullPath, out CachedScriptDelegate? cached) || cached.LastWriteUtc != lastWriteUtc)
+            if (!this._scriptCache.TryGetValue(normalizedPath, out CachedScriptDelegate? cached) || cached.LastWriteUtc != lastWriteUtc)
             {
-                string fileCode = File.ReadAllText(fullPath);
+                string fileCode = File.ReadAllText(normalizedPath);
                 Script<object> script = CSharpScript.Create<object>(
                     fileCode,
                     this.GetScriptOptions(),
@@ -282,38 +359,58 @@ internal sealed class ModEntry : Mod
                 );
                 ScriptRunner<object> runner = script.CreateDelegate();
                 cached = new CachedScriptDelegate(lastWriteUtc, runner);
-                this._scriptCache[fullPath] = cached;
+                this._scriptCache[normalizedPath] = cached;
             }
 
-            var globals = new ScriptGlobals(this, args);
-            object? result = cached.Runner(globals).GetAwaiter().GetResult();
-            this.LogExecutionResult(result);
+            ScriptGlobals globals = this.CreateGlobals(args);
+            return cached.Runner(globals).GetAwaiter().GetResult();
         }
-        catch (CompilationErrorException ex)
+        finally
         {
-            this._scriptCache.Remove(fullPath);
-            this.Monitor.Log(
-                $"Compilation error:{Environment.NewLine}{string.Join(Environment.NewLine, ex.Diagnostics)}",
-                LogLevel.Error
-            );
-        }
-        catch (Exception ex)
-        {
-            this.Monitor.Log($"Runtime error:{Environment.NewLine}{ex}", LogLevel.Error);
+            this._activeScriptStack.RemoveAt(this._activeScriptStack.Count - 1);
         }
     }
 
-    private void ExecuteCSharp(string code, string[] args)
+    private bool TryExecuteScriptFileInternal(string fullPath, string[] args, out object? result)
     {
         try
         {
-            var globals = new ScriptGlobals(this, args);
-            object? result = CSharpScript
-                .EvaluateAsync(code, this.GetScriptOptions(), globals: globals)
-                .GetAwaiter()
-                .GetResult();
+            result = this.ExecuteScriptFileInternal(fullPath, args);
+            return true;
+        }
+        catch (CompilationErrorException ex)
+        {
+            this._scriptCache.Remove(Path.GetFullPath(fullPath));
+            this.Monitor.Log(
+                $"Compilation error:{Environment.NewLine}{string.Join(Environment.NewLine, ex.Diagnostics)}",
+                LogLevel.Error
+            );
+            result = null;
+            return false;
+        }
+        catch (Exception ex)
+        {
+            this.Monitor.Log($"Runtime error:{Environment.NewLine}{ex}", LogLevel.Error);
+            result = null;
+            return false;
+        }
+    }
 
-            this.LogExecutionResult(result);
+    private object? ExecuteCSharpInternal(string code, string[] args)
+    {
+        ScriptGlobals globals = this.CreateGlobals(args);
+        return CSharpScript
+            .EvaluateAsync(code, this.GetScriptOptions(), globals: globals)
+            .GetAwaiter()
+            .GetResult();
+    }
+
+    private bool TryExecuteCSharpInternal(string code, string[] args, out object? result)
+    {
+        try
+        {
+            result = this.ExecuteCSharpInternal(code, args);
+            return true;
         }
         catch (CompilationErrorException ex)
         {
@@ -321,10 +418,14 @@ internal sealed class ModEntry : Mod
                 $"Compilation error:{Environment.NewLine}{string.Join(Environment.NewLine, ex.Diagnostics)}",
                 LogLevel.Error
             );
+            result = null;
+            return false;
         }
         catch (Exception ex)
         {
             this.Monitor.Log($"Runtime error:{Environment.NewLine}{ex}", LogLevel.Error);
+            result = null;
+            return false;
         }
     }
 
@@ -351,20 +452,59 @@ internal sealed class ModEntry : Mod
 
 public sealed record LightningFlashMessage(float Alpha, string LocationName);
 
+public interface IScriptRunner
+{
+    object? RunScriptFile(string scriptPathOrName, params string[] args);
+    bool TryRunScriptFile(string scriptPathOrName, out object? result, params string[] args);
+    object? RunCSharp(string code, params string[] args);
+}
+
 public sealed class ScriptGlobals
 {
-    public ScriptGlobals(Mod mod, string[] args)
+    public ScriptGlobals(IScriptRunner runner, Mod mod, string[] args, Dictionary<string, object?> state)
     {
+        this.Runner = runner;
         this.Mod = mod;
         this.Monitor = mod.Monitor;
         this.Helper = mod.Helper;
         this.Args = args;
+        this.State = state;
     }
 
+    public IScriptRunner Runner { get; }
     public Mod Mod { get; }
     public IMonitor Monitor { get; }
     public IModHelper Helper { get; }
     public string[] Args { get; }
+    public Dictionary<string, object?> State { get; }
     public Farmer Player => Game1.player;
     public GameLocation Location => Game1.currentLocation;
+
+    public object? RunScript(string scriptPathOrName, params string[] args) =>
+        this.Runner.RunScriptFile(scriptPathOrName, args);
+
+    public bool TryRunScript(string scriptPathOrName, out object? result, params string[] args) =>
+        this.Runner.TryRunScriptFile(scriptPathOrName, out result, args);
+
+    public void SetState(string key, object? value) =>
+        this.State[key] = value;
+
+    public T? GetState<T>(string key, T? fallback = default) =>
+        this.State.TryGetValue(key, out object? value) && value is T typed ? typed : fallback;
+
+    public bool TryGetState<T>(string key, out T? value)
+    {
+        if (this.State.TryGetValue(key, out object? raw) && raw is T typed)
+        {
+            value = typed;
+            return true;
+        }
+
+        value = default;
+        return false;
+    }
+
+    public bool RemoveState(string key) => this.State.Remove(key);
+
+    public void ClearState() => this.State.Clear();
 }
